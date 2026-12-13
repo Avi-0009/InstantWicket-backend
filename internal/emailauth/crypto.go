@@ -47,7 +47,7 @@ func normalizePhone(x string) string {
 }
 
 func validNewPassword(password string) bool {
-	return len(password) <= 72 && utf8.RuneCountInString(password) >= 12 && strings.IndexByte(password, 0) < 0
+	return len(password) <= 72 && utf8.RuneCountInString(password) >= 6 && strings.IndexByte(password, 0) < 0
 }
 
 func requesterBucket(ip string) string {
