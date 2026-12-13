@@ -3,6 +3,7 @@ package handler
 import (
 	"database/sql"
 	"errors"
+	"io"
 	"log"
 	"net/http"
 	"strconv"
@@ -34,7 +35,8 @@ func RecordBallHandler(c *gin.Context) {
 		case errors.Is(err, dbHelper.ErrInningsNotOngoing),
 			errors.Is(err, dbHelper.ErrInningsAllOut),
 			errors.Is(err, dbHelper.ErrMatchNotOngoing),
-			errors.Is(err, dbHelper.ErrStaleDelivery), errors.Is(err, dbHelper.ErrDeliveryRequestConflict):
+			errors.Is(err, dbHelper.ErrStaleDelivery), errors.Is(err, dbHelper.ErrDeliveryRequestConflict),
+			errors.Is(err, dbHelper.ErrInvalidAssignment), errors.Is(err, dbHelper.ErrWinningDeliveryWicket), errors.Is(err, dbHelper.ErrDismissalRestricted):
 			// 409: the request was well formed, the innings just moved on.
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		default:
@@ -49,62 +51,7 @@ func RecordBallHandler(c *gin.Context) {
 
 // validateBall rejects deliveries the scoring maths cannot represent, before
 // they reach the database and corrupt an innings total.
-func validateBall(input models.RecordBallRequest) error {
-	if input.RunsFromBat < 0 || input.Extras < 0 {
-		return errors.New("runs cannot be negative")
-	}
-	if input.RunsFromBat > 6 {
-		return errors.New("runs from bat cannot exceed 6")
-	}
-	if input.OverNumber < 0 {
-		return errors.New("over_number cannot be negative")
-	}
-	if input.BallNumber < 1 || input.BallNumber > 6 {
-		return errors.New("ball_number must be between 1 and 6")
-	}
-	if input.StrikerID == input.BowlerID {
-		return errors.New("striker and bowler must be different players")
-	}
-	if input.NonStrikerID != nil && *input.NonStrikerID == input.StrikerID {
-		return errors.New("striker and non-striker must be different players")
-	}
-
-	if input.BoundaryRuns != nil && *input.BoundaryRuns != 0 &&
-		((*input.BoundaryRuns != 4 && *input.BoundaryRuns != 6) || *input.BoundaryRuns != input.RunsFromBat ||
-			(input.ExtraType != nil && *input.ExtraType != "no_ball")) {
-		return errors.New("boundary_runs must be zero or a recorded batting boundary")
-	}
-	if input.ExtraType != nil {
-		switch *input.ExtraType {
-		case "wide", "no_ball", "bye", "leg_bye":
-		default:
-			return errors.New("invalid extra_type")
-		}
-		if (*input.ExtraType == "wide" || *input.ExtraType == "no_ball") == input.IsLegalBall {
-			return errors.New("delivery legality does not match extra type")
-		}
-		// Wides and no-balls always carry at least the one penalty run.
-		if (*input.ExtraType == "wide" || *input.ExtraType == "no_ball") && input.Extras < 1 {
-			return errors.New("wide and no_ball must include the penalty run in extras")
-		}
-	}
-
-	if input.IsWicket {
-		if input.WicketType == nil {
-			return errors.New("wicket_type is required when is_wicket is true")
-		}
-		switch *input.WicketType {
-		case "bowled", "caught", "caught_and_bowled", "lbw", "run_out",
-			"stumped", "hit_wicket", "retired_hurt", "obstructing_the_field":
-		default:
-			return errors.New("invalid wicket_type")
-		}
-	} else if input.WicketType != nil {
-		return errors.New("wicket_type set but is_wicket is false")
-	}
-
-	return nil
-}
+func validateBall(input models.RecordBallRequest) error { return dbHelper.ValidateBall(input) }
 
 func GetLiveScoreboardHandler(c *gin.Context) {
 	matchID := c.Param("match_id")
@@ -147,7 +94,7 @@ func StartInningsHandler(c *gin.Context) {
 	}
 
 	inningsID, err := dbHelper.StartInnings(c.Request.Context(), req)
-	if errors.Is(err, dbHelper.ErrMatchNotOngoing) || errors.Is(err, dbHelper.ErrInningsNotOngoing) {
+	if errors.Is(err, dbHelper.ErrMatchNotOngoing) || errors.Is(err, dbHelper.ErrInningsNotOngoing) || errors.Is(err, dbHelper.ErrInvalidAssignment) || errors.Is(err, dbHelper.ErrInningsAllOut) {
 		c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 		return
 	}
@@ -209,8 +156,15 @@ func CompleteMatchHandler(c *gin.Context) {
 		return
 	}
 
-	if err := dbHelper.CompleteMatch(c.Request.Context(), matchID); err != nil {
-		if errors.Is(err, dbHelper.ErrMatchNotOngoing) {
+	var input models.FinishMatchRequest
+	if c.Request.ContentLength != 0 {
+		if err := c.ShouldBindJSON(&input); err != nil && !errors.Is(err, io.EOF) {
+			c.JSON(http.StatusBadRequest, gin.H{"error": "invalid match result options"})
+			return
+		}
+	}
+	if err := dbHelper.CompleteMatch(c.Request.Context(), matchID, input); err != nil {
+		if errors.Is(err, dbHelper.ErrMatchNotOngoing) || errors.Is(err, dbHelper.ErrUnfinishedMatch) || errors.Is(err, dbHelper.ErrInvalidAward) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
@@ -231,7 +185,7 @@ func UndoBallHandler(c *gin.Context) {
 
 	err := dbHelper.UndoLastBall(c.Request.Context(), matchID)
 	if err != nil {
-		if errors.Is(err, dbHelper.ErrMatchNotOngoing) {
+		if errors.Is(err, dbHelper.ErrMatchNotOngoing) || errors.Is(err, dbHelper.ErrRetirementUndo) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return
 		}
@@ -318,4 +272,27 @@ func DeliveryReceiptHandler(c *gin.Context) {
 	default:
 		c.JSON(200, receipt)
 	}
+}
+
+func SetRetirementHandler(c *gin.Context) {
+	var input struct {
+		PlayerID         string `json:"player_id" binding:"required,uuid"`
+		Return           bool   `json:"return"`
+		ExpectedSequence int64  `json:"expected_delivery_sequence" binding:"min=0"`
+	}
+	if err := c.ShouldBindJSON(&input); err != nil {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "choose an eligible batter"})
+		return
+	}
+	err := dbHelper.SetRetirement(c.Request.Context(), c.Param("innings_id"), input.PlayerID, input.Return, input.ExpectedSequence)
+	if err != nil {
+		if errors.Is(err, dbHelper.ErrInvalidAssignment) || errors.Is(err, dbHelper.ErrInningsNotOngoing) || errors.Is(err, dbHelper.ErrMatchNotOngoing) || errors.Is(err, dbHelper.ErrStaleDelivery) {
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		} else {
+			log.Print("retirement transaction failed")
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "retirement could not be saved"})
+		}
+		return
+	}
+	c.JSON(http.StatusOK, gin.H{"message": "player availability updated"})
 }

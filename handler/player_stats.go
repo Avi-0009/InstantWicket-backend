@@ -26,9 +26,13 @@ func AddGuest(c *gin.Context) {
 		c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
 		return
 	}
-	playerID, err := dbHelper.AddGuest(input.Name, input.PhoneNo)
+	playerID, err := dbHelper.AddGuest(c.Request.Context(), input.Name, input.PhoneNo)
+	if errors.Is(err, sql.ErrNoRows) {
+		c.JSON(http.StatusConflict, gin.H{"error": "search for the existing player to add them"})
+		return
+	}
 	if err != nil {
-		log.Printf("AddGuest failed: %v", err)
+		log.Print("AddGuest failed")
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Failed to add guest"})
 		return
 	}
@@ -36,7 +40,6 @@ func AddGuest(c *gin.Context) {
 		"message":   "Player stats added successfully",
 		"player_id": playerID,
 		"name":      input.Name,
-		"phone_no":  input.PhoneNo,
 	})
 }
 
@@ -141,12 +144,21 @@ func SearchPlayerStats(c *gin.Context) {
 		return
 	}
 
-	players, err := dbHelper.SearchPlayerStats(query, c.GetString("userID") != "")
+	page, limit, valid := parseListPage(c, 10, 40)
+	if !valid {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "invalid page or limit"})
+		return
+	}
+	players, err := dbHelper.SearchPlayerStats(c.Request.Context(), query, c.GetString("userID") != "", limit+1, (page-1)*limit)
 	if err != nil {
 		log.Printf("SearchPlayerStats failed: %v", err)
 		c.JSON(http.StatusInternalServerError, gin.H{"error": "Search failed"})
 		return
 	}
 
-	c.JSON(http.StatusOK, gin.H{"players": players})
+	hasMore := len(players) > limit
+	if hasMore {
+		players = players[:limit]
+	}
+	c.JSON(http.StatusOK, gin.H{"players": players, "page": page, "limit": limit, "has_more": hasMore})
 }

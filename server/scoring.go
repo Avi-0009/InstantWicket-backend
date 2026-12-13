@@ -29,6 +29,8 @@ func ScoringRoutes(r *gin.Engine) {
 			middleware.RequireMatchScorer(middleware.MatchIDFromInningsBody()),
 			handler.RecordBallHandler)
 
+		protected.POST("/innings/:innings_id/retirement",
+			middleware.RequireMatchScorer(middleware.MatchIDFromInningsParam("innings_id")), handler.SetRetirementHandler)
 		protected.POST("/innings/:innings_id/complete",
 			middleware.RequireMatchScorer(middleware.MatchIDFromInningsParam("innings_id")),
 			handler.CompleteInningsHandler)

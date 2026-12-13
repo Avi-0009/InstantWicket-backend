@@ -88,7 +88,9 @@ func TestPostgreSQLDeliveryAnalytics(t *testing.T) {
 	submit(ball)
 	ball.BallNumber = 2
 	ball.ExtraType = &legBye
+	ball.StrikerID, ball.NonStrikerID = c, &a
 	submit(ball)
+	ball.StrikerID, ball.NonStrikerID = a, &c
 	ball.ExtraType = nil
 	ball.Extras = 0
 	ball.BallNumber = 3
@@ -132,6 +134,7 @@ func TestPostgreSQLDeliveryAnalytics(t *testing.T) {
 		submit(ball)
 	}
 	ball.OverNumber = 1
+	ball.StrikerID, ball.NonStrikerID, ball.BowlerID = c, &a, d
 	ball.BallNumber = 1
 	submit(ball)
 	if err = dbHelper.CompleteInnings(ctx, innings); err != nil {

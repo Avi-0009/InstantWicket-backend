@@ -79,8 +79,8 @@ func TestAUTH03CleanInstallation(t *testing.T) {
 		t.Fatalf("clean migrations: %v", err)
 	}
 	version, dirty, err := migration.Version()
-	if err != nil || version != 12 || dirty {
-		t.Fatalf("expected clean version 12, got %d", version)
+	if err != nil || version != 13 || dirty {
+		t.Fatalf("expected clean version 13, got %d", version)
 	}
 	active, err := emailauth.Enforced(context.Background(), db)
 	if err != nil || active {
@@ -195,7 +195,7 @@ func TestAUTH03PostgreSQLFlows(t *testing.T) {
 	}
 	mustGet(t, &oldSession, "INSERT INTO user_sessions(user_id,expires_at) VALUES ($1,now()+interval '1 hour') RETURNING id", user)
 	if err := m.Up(); err != nil {
-		t.Fatalf("migration 9 to 12: %v", err)
+		t.Fatalf("migration 9 to 13: %v", err)
 	}
 	if err := utils.InitJWT("synthetic-test-signing-key-long-enough"); err != nil {
 		t.Fatal(err)

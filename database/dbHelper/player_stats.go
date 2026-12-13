@@ -1,7 +1,7 @@
 package dbHelper
 
 import (
-	"log"
+	"context"
 	"strings"
 
 	"github.com/Avi-0009/InstantWicket-backend/database"
@@ -23,23 +23,24 @@ func CreatePlayerStats(tx *sqlx.Tx, userID string) error {
 	return err
 }
 
-func AddGuest(name, phoneNo string) (string, error) {
-	var userID string
+func AddGuest(ctx context.Context, name, phoneNo string) (playerID string, err error) {
+	err = database.WithTransaction(ctx, func(tx *sqlx.Tx) error {
+		playerID, err = addGuest(ctx, tx, name, phoneNo)
+		return err
+	})
+	return playerID, err
+}
 
-	userQuery := `INSERT INTO users (name, phone_no, password) VALUES ($1, $2, 'guest_account') ON CONFLICT (phone_no) WHERE archived_at IS NULL DO UPDATE SET updated_at = CURRENT_TIMESTAMP RETURNING id`
-	err := database.DB.Get(&userID, userQuery, name, phoneNo)
+func addGuest(ctx context.Context, tx *sqlx.Tx, name, phoneNo string) (string, error) {
+	var userID, playerID string
+	err := tx.GetContext(ctx, &userID, `INSERT INTO users(name,phone_no,password) VALUES($1,$2,'guest_account')
+ ON CONFLICT(phone_no) WHERE archived_at IS NULL DO UPDATE SET updated_at=CURRENT_TIMESTAMP
+ WHERE users.password='guest_account' RETURNING id`, name, phoneNo)
 	if err != nil {
-		log.Printf("AddGuest: failed to upsert user: %v", err)
 		return "", err
 	}
-
-	var playerID string
-	statsQuery := `INSERT INTO player_stats (user_id, batting_style, bowling_style) VALUES ($1, 'Right Handed', 'Right Arm Fast') ON CONFLICT (user_id) DO UPDATE SET updated_at = CURRENT_TIMESTAMP RETURNING id`
-
-	err = database.DB.Get(&playerID, statsQuery, userID)
-	if err != nil {
-		log.Printf("AddGuest: failed to upsert player_stats: %v", err)
-	}
+	err = tx.GetContext(ctx, &playerID, `INSERT INTO player_stats(user_id,batting_style,bowling_style) VALUES($1,'Right Handed','Right Arm Fast')
+ ON CONFLICT(user_id) DO UPDATE SET updated_at=CURRENT_TIMESTAMP WHERE player_stats.archived_at IS NULL RETURNING id`, userID)
 	return playerID, err
 }
 
@@ -123,7 +124,7 @@ var searchLikeEscaper = strings.NewReplacer(
 //
 // Anonymous callers can search names. Signed-in squad builders can also use an
 // exact phone number and get the account ID needed for umpire nomination.
-func SearchPlayerStats(query string, authenticated bool) ([]models.PlayerSearchResponse, error) {
+func SearchPlayerStats(ctx context.Context, query string, authenticated bool, limit, offset int) ([]models.PlayerSearchResponse, error) {
 	playerStats := []models.PlayerSearchResponse{}
 
 	search := "%" + searchLikeEscaper.Replace(query) + "%"
@@ -131,7 +132,7 @@ func SearchPlayerStats(query string, authenticated bool) ([]models.PlayerSearchR
 	sqlQuery := `
 		SELECT
 			ps.id AS player_id,
-			CASE WHEN $2 THEN ps.user_id END AS user_id,
+			CASE WHEN $2 AND COALESCE(u.password,'') NOT IN ('','guest_account') THEN ps.user_id END AS user_id,
 			u.name,
 			CASE
 				WHEN $2 AND length(u.phone_no) > 4
@@ -145,9 +146,9 @@ func SearchPlayerStats(query string, authenticated bool) ([]models.PlayerSearchR
 		WHERE u.archived_at IS NULL AND ps.archived_at IS NULL
 		  AND (u.name ILIKE $1 ESCAPE '\' OR ($2 AND $3 ~ '^[0-9]{10}$' AND u.phone_no = $3))
 		ORDER BY ps.career_runs DESC, ps.id
-		LIMIT 10`
+		LIMIT $4 OFFSET $5`
 
-	err := database.DB.Select(&playerStats, sqlQuery, search, authenticated, query)
+	err := database.DB.SelectContext(ctx, &playerStats, sqlQuery, search, authenticated, query, limit, offset)
 	if err != nil {
 		return nil, err
 	}

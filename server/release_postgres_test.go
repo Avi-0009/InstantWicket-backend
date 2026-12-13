@@ -50,6 +50,11 @@ func testDatabase(t *testing.T) *sqlx.DB {
 
 func testDatabaseWithLegacy(t *testing.T, afterVersion9 func(*sqlx.DB)) *sqlx.DB {
 	t.Helper()
+	return testDatabaseWithMigrationFixture(t, "00009_ball_partnership.up.sql", afterVersion9)
+}
+
+func testDatabaseWithMigrationFixture(t *testing.T, fixtureVersion string, fixture func(*sqlx.DB)) *sqlx.DB {
+	t.Helper()
 	dsn := os.Getenv("IW_INTEGRATION_DSN")
 	if dsn == "" {
 		t.Skip("IW_INTEGRATION_DSN is unset")
@@ -99,8 +104,8 @@ func testDatabaseWithLegacy(t *testing.T, afterVersion9 func(*sqlx.DB)) *sqlx.DB
 		if _, err := db.ExecContext(ctx, string(sql)); err != nil {
 			t.Fatalf("migration %s: %v", filepath.Base(file), err)
 		}
-		if afterVersion9 != nil && filepath.Base(file) == "00009_ball_partnership.up.sql" {
-			afterVersion9(db)
+		if fixture != nil && filepath.Base(file) == fixtureVersion {
+			fixture(db)
 		}
 	}
 	return db
@@ -336,6 +341,11 @@ func TestPostgreSQLReleaseContracts(t *testing.T) {
 			t.Fatal("cross-account player profile update was not rejected")
 		}
 		path := "/v1/scoring/match/" + first + "/complete"
+		if w := do(http.MethodPost, path, "", ownerToken); w.Code != http.StatusConflict {
+			t.Fatalf("unfinished match: wanted 409, got %d", w.Code)
+		}
+		exec(t, `INSERT INTO innings(match_id,innings_no,batting_team_id,bowling_team_id,total_runs,status,completion_reason)
+ VALUES($1,1,$2,$3,9,'completed','overs_limit'),($1,2,$3,$2,8,'completed','overs_limit')`, first, teamA, teamB)
 		for _, action := range []struct {
 			token  string
 			status int

@@ -49,7 +49,7 @@ The [server package](server/) defines route paths. [Handlers](handler/) validate
 
 The Dockerfile builds the API from source. Render uses an immutable image digest, with environment secrets configured in the service. Keep production database access and secrets out of local builds. Deploy compatible API changes before dependent frontend changes. Use the health endpoint to verify readiness.
 
-Schema version 12 is included. Migration pairs live in [database/migrations](database/migrations/). Add a new numbered pair for a schema change and preserve applied migrations. Validate upgrades against a disposable database before release.
+Schema version 13 is included. See [cricket lifecycle and local playing conditions](docs/cricket-lifecycle.md). Migration pairs live in [database/migrations](database/migrations/). Add a new numbered pair for a schema change and preserve applied migrations. Validate upgrades against a disposable database before release.
 
 ## Tests
 

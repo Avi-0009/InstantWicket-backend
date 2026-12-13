@@ -13,7 +13,7 @@ const analyticsDeliveryLimit = 1500
 
 const recordedDeliveryQuery = `SELECT b.id,b.delivery_seq,b.over_number,b.ball_number,b.is_legal_ball,
  b.striker_id,COALESCE(su.name,'') AS batter,b.non_striker_id,COALESCE(nu.name,'') AS partner,
- b.bowler_id,COALESCE(bu.name,'') AS bowler,b.runs_from_bat,b.extras,b.extra_type,b.total_runs,
+ b.bowler_id,COALESCE(bu.name,'') AS bowler,b.runs_from_bat,b.extras,b.extra_type,b.no_ball_extra_type,b.total_runs,
  b.boundary_runs,b.is_wicket,b.wicket_type,b.out_player_id,COALESCE(ou.name,'') AS out_player,
  b.fielder_id,COALESCE(fu.name,'') AS fielder,b.recorded_free_hit,b.created_at,
  b.score_after,b.wickets_after,b.legal_balls_after
@@ -180,7 +180,12 @@ func summarizeInnings(i *models.InningsAnalytics, deliveries []models.RecordedDe
 					kind = *d.ExtraType
 				}
 			}
-			i.Breakdown[kind] += *d.Extras
+			if d.NoBallExtraType != nil && kind == "no_ball" {
+				i.Breakdown[kind]++
+				i.Breakdown[*d.NoBallExtraType] += *d.Extras - 1
+			} else {
+				i.Breakdown[kind] += *d.Extras
+			}
 		}
 		if difference := *d.Runs - *d.BatRuns - *d.Extras; difference > 0 {
 			i.Breakdown["unclassified_runs"] += difference

@@ -93,7 +93,7 @@ func RecordBallWithReceipt(c context.Context, input models.RecordBallRequest) (r
 
 		// FOR UPDATE serialises concurrent scorers on the same innings.
 		err = tx.GetContext(c, &inningsData, `SELECT
-    i.status, i.match_id, i.batting_team_id, i.bowling_team_id, i.total_wickets, m.allow_solo_batting, i.target_runs, i.total_runs, m.overs_limit
+    i.status, i.match_id, i.batting_team_id, i.bowling_team_id, i.total_wickets, COALESCE(m.allow_solo_batting,false) AS allow_solo_batting, i.target_runs, i.total_runs, m.overs_limit
 	FROM innings i
 	JOIN matches m ON m.id = i.match_id
 	WHERE i.id = $1 FOR UPDATE OF i`, input.InningsID)
@@ -109,33 +109,40 @@ func RecordBallWithReceipt(c context.Context, input models.RecordBallRequest) (r
 			return ErrInningsNotOngoing
 		}
 
-		var activePlayers int
-		err = tx.Get(&activePlayers, `SELECT COUNT(*) FROM match_players
-		WHERE match_id = $1 AND team_id = $2 AND is_retired = FALSE`,
-			inningsData.MatchID, inningsData.BattingTeamID)
+		if err := ValidateBall(input); err != nil {
+			return err
+		}
+		squad, err := getSquadEligibility(c, tx, inningsData.MatchID, inningsData.BattingTeamID, inningsData.BowlingTeamID)
 		if err != nil {
 			return err
 		}
-
-		lastPlayerRemaining := inningsData.TotalWickets >= activePlayers-1
-		if lastPlayerRemaining {
-			if !inningsData.AllowSoloBatting {
-				return ErrInningsAllOut
-			}
-			if input.NonStrikerID != nil {
-				return errors.New("non striker not allowed for last batsman")
-			}
-		} else if input.NonStrikerID == nil {
-			return errors.New("non striker is required")
+		if err = squad.validate(&input.StrikerID, input.NonStrikerID, &input.BowlerID, inningsData.AllowSoloBatting); err != nil {
+			return err
+		}
+		activePlayers := len(squad.batters)
+		if activePlayers > 1 && input.NonStrikerID == nil {
+			return ErrInvalidAssignment
 		}
 
 		var currentMatchStats struct {
-			LegalBalls       int `db:"legal_balls"`
-			PartnershipRuns  int `db:"partnership_runs"`
-			PartnershipBalls int `db:"partnership_balls"`
+			LegalBalls       int     `db:"legal_balls"`
+			PartnershipRuns  int     `db:"partnership_runs"`
+			PartnershipBalls int     `db:"partnership_balls"`
+			Striker          *string `db:"striker_id"`
+			Partner          *string `db:"non_striker_id"`
+			Bowler           *string `db:"bowler_id"`
+			LatestSequence   int64   `db:"latest_sequence"`
+			LatestOver       *int    `db:"latest_over"`
+			LatestBowler     *string `db:"latest_bowler"`
+			FreeHit          bool    `db:"free_hit"`
 		}
-		err = tx.GetContext(c, &currentMatchStats, `SELECT legal_balls, partnership_runs, partnership_balls
-			FROM live_match_stats WHERE match_id = $1 AND innings_id = $2`, inningsData.MatchID, input.InningsID)
+		err = tx.GetContext(c, &currentMatchStats, `SELECT l.legal_balls,l.partnership_runs,l.partnership_balls,l.striker_id,l.non_striker_id,l.bowler_id,
+    COALESCE(latest.delivery_seq,0) AS latest_sequence,latest.over_number AS latest_over,latest.bowler_id AS latest_bowler,
+    COALESCE(CASE WHEN latest.extra_type='no_ball' THEN true WHEN latest.is_legal_ball THEN false ELSE latest.recorded_free_hit END,false) AS free_hit
+    FROM live_match_stats l
+    LEFT JOIN LATERAL (SELECT delivery_seq,over_number,bowler_id,extra_type,is_legal_ball,recorded_free_hit
+         FROM balls WHERE innings_id=l.innings_id ORDER BY delivery_seq DESC LIMIT 1) latest ON true
+    WHERE l.match_id=$1 AND l.innings_id=$2`, inningsData.MatchID, input.InningsID)
 		if errors.Is(err, sql.ErrNoRows) {
 			return ErrInningsNotOngoing
 		}
@@ -145,11 +152,40 @@ func RecordBallWithReceipt(c context.Context, input models.RecordBallRequest) (r
 		if currentMatchStats.LegalBalls >= inningsData.OversLimit*6 || (inningsData.Target != nil && inningsData.TotalRuns >= *inningsData.Target) {
 			return ErrInningsNotOngoing
 		}
-		if input.OverNumber != currentMatchStats.LegalBalls/6 || input.BallNumber != currentMatchStats.LegalBalls%6+1 {
+		if input.OverNumber != currentMatchStats.LegalBalls/6 || input.BallNumber != currentMatchStats.LegalBalls%6+1 ||
+			(input.ExpectedDeliverySequence != nil && *input.ExpectedDeliverySequence != currentMatchStats.LatestSequence) {
 			return ErrStaleDelivery
+		}
+		if !matchesAssigned(currentMatchStats.Striker, &input.StrikerID) || !matchesAssigned(currentMatchStats.Partner, input.NonStrikerID) {
+			return ErrInvalidAssignment
+		}
+		if currentMatchStats.LatestOver == nil || *currentMatchStats.LatestOver == input.OverNumber {
+			if !matchesAssigned(currentMatchStats.Bowler, &input.BowlerID) {
+				return ErrInvalidAssignment
+			}
+		} else if samePlayer(currentMatchStats.LatestBowler, &input.BowlerID) {
+			for id := range squad.bowlers {
+				if id != input.BowlerID && id != input.StrikerID && !samePlayer(input.NonStrikerID, &id) {
+					return ErrInvalidAssignment
+				}
+			}
+		}
+		if input.IsWicket {
+			if !permitsDismissal(*input.WicketType, input.ExtraType, currentMatchStats.FreeHit) {
+				return ErrDismissalRestricted
+			}
+			if *input.WicketType == "caught_and_bowled" {
+				input.FielderID = &input.BowlerID
+			}
+			if input.FielderID != nil && (!squad.bowlers[*input.FielderID] || samePlayer(input.FielderID, &input.StrikerID) || samePlayer(input.FielderID, input.NonStrikerID)) {
+				return ErrInvalidAssignment
+			}
 		}
 
 		totalRunsOnBall := input.RunsFromBat + input.Extras
+		if input.IsWicket && inningsData.Target != nil && inningsData.TotalRuns+totalRunsOnBall >= *inningsData.Target {
+			return ErrWinningDeliveryWicket
+		}
 		creditedWicket := creditsBowler(input.IsWicket, input.WicketType)
 		// Calculate exact partnership state at the end of this ball
 		ballPartRuns := currentMatchStats.PartnershipRuns + totalRunsOnBall
@@ -168,13 +204,13 @@ func RecordBallWithReceipt(c context.Context, input models.RecordBallRequest) (r
 				runs_from_bat, extras, extra_type, total_runs, is_wicket, wicket_type, 
 				fielder_id, striker_id, non_striker_id, bowler_id, out_player_id,
 				partnership_runs, partnership_balls, created_at, boundary_runs, recorded_free_hit, credited_bowler_wicket,
-    score_after, wickets_after, legal_balls_after
+    score_after, wickets_after, legal_balls_after,no_ball_extra_type
 			) VALUES (
 				$1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, $13, $14, $15, $16, $17, clock_timestamp(), $18,
     COALESCE((SELECT CASE WHEN extra_type='no_ball' THEN true WHEN is_legal_ball THEN false ELSE recorded_free_hit END
        FROM balls WHERE innings_id=$1 ORDER BY delivery_seq DESC LIMIT 1),
        CASE WHEN NOT EXISTS (SELECT 1 FROM balls WHERE innings_id=$1) AND $2=0 AND $3=1
-            AND (SELECT delivery_tracking FROM innings WHERE id=$1) THEN false END), $19, $20, $21, $22
+            AND (SELECT delivery_tracking FROM innings WHERE id=$1) THEN false END), $19, $20, $21, $22,$23
    ) RETURNING id,delivery_seq`,
 			input.InningsID, input.OverNumber, input.BallNumber, input.IsLegalBall,
 			input.RunsFromBat, input.Extras, input.ExtraType, totalRunsOnBall, input.IsWicket, input.WicketType,
@@ -182,7 +218,7 @@ func RecordBallWithReceipt(c context.Context, input models.RecordBallRequest) (r
 			ballPartRuns, ballPartBalls, input.BoundaryRuns, creditedWicket,
 			inningsData.TotalRuns+totalRunsOnBall,
 			inningsData.TotalWickets+deliveryIncrement(input.IsWicket),
-			currentMatchStats.LegalBalls+deliveryIncrement(input.IsLegalBall),
+			currentMatchStats.LegalBalls+deliveryIncrement(input.IsLegalBall), input.NoBallExtraType,
 		).Scan(&receipt.ID, &receipt.Sequence)
 		if err != nil {
 			return err
@@ -207,15 +243,9 @@ func RecordBallWithReceipt(c context.Context, input models.RecordBallRequest) (r
 		} else if currentMatchStats.LegalBalls+legalBallIncrement >= inningsData.OversLimit*6 {
 			reason := "overs_limit"
 			endReason = &reason
-		} else if wicketIncrement > 0 {
-			maximum := activePlayers
-			if !inningsData.AllowSoloBatting {
-				maximum--
-			}
-			if inningsData.TotalWickets+wicketIncrement >= maximum {
-				reason := "all_out"
-				endReason = &reason
-			}
+		} else if wicketIncrement > 0 && (activePlayers == 1 || (activePlayers == 2 && !inningsData.AllowSoloBatting)) {
+			reason := "all_out"
+			endReason = &reason
 		}
 
 		_, err = tx.Exec(`
@@ -235,24 +265,7 @@ func RecordBallWithReceipt(c context.Context, input models.RecordBallRequest) (r
 			return err
 		}
 
-		// strike rotation code here
-		var currentLegalBalls int
-		err = tx.Get(&currentLegalBalls, `SELECT legal_balls FROM live_match_stats WHERE match_id = $1`, inningsData.MatchID)
-		if err != nil {
-			return err
-		}
-
-		// calc physical runs (Runs from bat + Byes + Leg Byes)
-		physicalRuns := input.RunsFromBat
-		if input.ExtraType != nil {
-			if *input.ExtraType == "bye" || *input.ExtraType == "leg_bye" {
-				physicalRuns = input.Extras
-			} else if *input.ExtraType == "wide" || *input.ExtraType == "no_ball" {
-				// If they ran on a Wide/No Ball, subtract the 1 penalty run to find actual crossing runs
-				physicalRuns = input.Extras - 1
-			}
-		}
-		swappedForRuns := physicalRuns%2 != 0
+		swappedForRuns := runsAcrossEnds(input)%2 != 0
 
 		// check if the over is completed
 		isOverComplete := false
@@ -285,6 +298,9 @@ func RecordBallWithReceipt(c context.Context, input models.RecordBallRequest) (r
 			}
 		}
 
+		if inningsData.AllowSoloBatting && activePlayers-wicketIncrement == 1 && nextStrikerID == nil {
+			nextStrikerID, nextNonStrikerID = nextNonStrikerID, nil
+		}
 		// updating live match stats here
 		_, err = tx.Exec(`
 			UPDATE live_match_stats 
@@ -342,6 +358,9 @@ func RecordBallWithReceipt(c context.Context, input models.RecordBallRequest) (r
 
 		// updating boller's stats here
 		runsConceded := totalRunsOnBall
+		if input.NoBallExtraType != nil {
+			runsConceded = 1
+		}
 		if input.ExtraType != nil && (*input.ExtraType == "bye" || *input.ExtraType == "leg_bye") {
 			runsConceded = 0
 		}
@@ -552,13 +571,15 @@ func StartInnings(c context.Context, req models.StartInningsRequest) (string, er
 	var inningsID string
 	err := database.WithTransaction(c, func(tx *sqlx.Tx) error {
 		var match struct {
-			Status string `db:"status"`
-			TeamA  string `db:"team_a_id"`
-			TeamB  string `db:"team_b_id"`
-			Limit  int    `db:"overs_limit"`
-			Solo   bool   `db:"allow_solo_batting"`
+			Status       string  `db:"status"`
+			TeamA        string  `db:"team_a_id"`
+			TeamB        string  `db:"team_b_id"`
+			Limit        int     `db:"overs_limit"`
+			Solo         bool    `db:"allow_solo_batting"`
+			TossWinner   *string `db:"toss_winner_team_id"`
+			TossDecision *string `db:"toss_decision"`
 		}
-		err := tx.GetContext(c, &match, `SELECT status,team_a_id,team_b_id,overs_limit,COALESCE(allow_solo_batting,false) AS allow_solo_batting
+		err := tx.GetContext(c, &match, `SELECT status,team_a_id,team_b_id,overs_limit,toss_winner_team_id,toss_decision,COALESCE(allow_solo_batting,false) AS allow_solo_batting
     FROM matches WHERE id=$1 FOR UPDATE`, req.MatchID)
 		if err != nil {
 			return err
@@ -601,6 +622,28 @@ func StartInnings(c context.Context, req models.StartInningsRequest) (string, er
 			(prior.No > 0 && (prior.Batting != req.BowlingTeamID || prior.Bowling != req.BattingTeamID)) {
 			return ErrInningsNotOngoing
 		}
+		if prior.No == 0 {
+			if req.TargetRuns != nil {
+				return ErrInningsNotOngoing
+			}
+			if match.TossWinner != nil && match.TossDecision != nil {
+				batsFirst := samePlayer(match.TossWinner, &req.BattingTeamID)
+				if batsFirst != (*match.TossDecision == "bat") {
+					return ErrInningsNotOngoing
+				}
+			}
+		}
+		squad, err := getSquadEligibility(c, tx, req.MatchID, req.BattingTeamID, req.BowlingTeamID)
+		if err != nil {
+			return err
+		}
+		if err = squad.validate(req.StrikerID, req.NonStrikerID, req.BowlerID, match.Solo); err != nil {
+			return err
+		}
+		if len(squad.bowlers) == 0 {
+			return ErrInvalidAssignment
+		}
+
 		if prior.No > 0 {
 			if prior.Status != "completed" && prior.Legal < match.Limit*6 {
 				var active int
@@ -683,22 +726,33 @@ func CompleteInnings(c context.Context, inningsID string) error {
 	})
 }
 
+const battingAppearancesSQL = `appearances AS (
+ SELECT DISTINCT i.batting_team_id AS team_id,p.player_id
+ FROM innings i JOIN balls b ON i.id=b.innings_id
+ CROSS JOIN LATERAL (VALUES (b.striker_id),(b.non_striker_id)) p(player_id)
+ WHERE i.match_id=$1 AND p.player_id IS NOT NULL
+ UNION
+ SELECT i.batting_team_id,e.player_id FROM scoring_retirement_events e
+ JOIN innings i ON i.id=e.innings_id WHERE i.match_id=$1 AND e.is_retired
+)`
+
 func GetMatchScorecard(matchID string) ([]models.PlayerScorecard, error) {
 	var scorecard []models.PlayerScorecard
-	query := `
+	query := `WITH ` + battingAppearancesSQL + `
 		SELECT 
 			pms.team_id, pms.player_id, COALESCE(u.name, 'Unknown') AS player_name,			
 			COALESCE(pms.runs_scored, 0) AS runs_scored,
 			COALESCE(pms.balls_played, 0) AS balls_played,
 			COALESCE(pms.fours, 0) AS fours, 
 			COALESCE(pms.sixes, 0) AS sixes, 
-			pms.is_out,
+			COALESCE(pms.is_out,false) AS is_out,
 			CASE 
 				WHEN pms.is_out = true THEN 'Out'
+ WHEN COALESCE(mp.is_retired,false) THEN 'Retired hurt'
 				WHEN (lms.striker_id = pms.player_id OR lms.non_striker_id = pms.player_id) AND lms.batting_team_id = pms.team_id THEN 
-					CASE WHEN m.status = 'completed' THEN 'Not out' ELSE 'Batting' END
-				WHEN pms.balls_played > 0 OR pms.runs_scored > 0 THEN 'Not out'
-				WHEN m.status = 'completed' THEN 'Did not bat'
+					CASE WHEN m.status = 'ongoing' AND i.status='ongoing' THEN 'Batting' ELSE 'Not out' END
+				WHEN pms.balls_played > 0 OR pms.runs_scored > 0 OR appearances.player_id IS NOT NULL THEN 'Not out'
+				WHEN m.status IN ('completed','abandoned') THEN 'Did not bat'
 				ELSE 'Yet to bat'
 			END AS batting_status,
 			COALESCE(pms.runs_conceded, 0) AS runs_conceded,
@@ -714,20 +768,23 @@ func GetMatchScorecard(matchID string) ([]models.PlayerScorecard, error) {
 		JOIN player_stats ps ON pms.player_id = ps.id
 		JOIN users u ON ps.user_id = u.id
 		JOIN matches m ON m.id = pms.match_id
-		LEFT JOIN live_match_stats lms ON lms.match_id = pms.match_id 
+		LEFT JOIN live_match_stats lms ON lms.match_id = pms.match_id
+    LEFT JOIN innings i ON i.id=lms.innings_id
+    LEFT JOIN match_players mp ON (mp.match_id,mp.team_id,mp.player_id)=(pms.match_id,pms.team_id,pms.player_id)
+    LEFT JOIN appearances ON appearances.team_id=pms.team_id AND appearances.player_id=pms.player_id
 		LEFT JOIN (
-			SELECT bowler_id, COUNT(*) as calculated_maidens
+			SELECT bowler_id, bowling_team_id, COUNT(*) as calculated_maidens
 			FROM (
-				SELECT b.bowler_id, b.innings_id, b.over_number
+				SELECT b.bowler_id, b.innings_id, i.bowling_team_id, b.over_number
 				FROM balls b
 				JOIN innings i ON i.id = b.innings_id
 				WHERE i.match_id = $1
-				GROUP BY b.bowler_id, b.innings_id, b.over_number
-				HAVING SUM(CASE WHEN b.extra_type IN ('bye','leg_bye') THEN b.runs_from_bat ELSE b.total_runs END) = 0
+				GROUP BY b.bowler_id, b.innings_id, i.bowling_team_id, b.over_number
+				HAVING SUM(CASE WHEN b.extra_type IN ('bye','leg_bye') THEN b.runs_from_bat WHEN b.no_ball_extra_type IS NOT NULL THEN 1 ELSE b.total_runs END) = 0
      AND SUM(CASE WHEN b.is_legal_ball THEN 1 ELSE 0 END) = 6
 			) AS valid_overs
-			GROUP BY bowler_id
-		) mc ON mc.bowler_id = pms.player_id
+			GROUP BY bowler_id,bowling_team_id
+		) mc ON mc.bowler_id = pms.player_id AND mc.bowling_team_id=pms.team_id
 		WHERE pms.match_id = $1
 	`
 
@@ -738,36 +795,13 @@ func GetMatchScorecard(matchID string) ([]models.PlayerScorecard, error) {
 	return scorecard, err
 }
 
-func CompleteMatch(c context.Context, matchID string) error {
+func CompleteMatch(c context.Context, matchID string, input models.FinishMatchRequest) error {
 	return database.WithTransaction(c, func(tx *sqlx.Tx) error {
-		// Only the transition out of a non-completed state may roll match
-		// figures into career totals. Calling this endpoint twice used to
-		// add every player's runs, wickets and match count a second time.
-		var rowsAffected int64
-		res, err := tx.Exec(`UPDATE matches SET status = 'completed', updated_at = CURRENT_TIMESTAMP
-			WHERE id = $1 AND status = 'ongoing'`, matchID)
-		if err != nil {
+		rollup, err := storeMatchResult(c, tx, matchID, input)
+		if err != nil || !rollup {
 			return err
 		}
-		rowsAffected, err = res.RowsAffected()
-		if err != nil {
-			return err
-		}
-		if rowsAffected == 0 {
-			var status string
-			if err := tx.GetContext(c, &status, `SELECT status FROM matches WHERE id = $1`, matchID); err != nil {
-				return err
-			}
-			if status == "completed" {
-				return nil
-			}
-			return ErrMatchNotOngoing
-		}
-		_, err = tx.ExecContext(c, `UPDATE innings SET status='completed', completion_reason='match_completed',
-   completed_at=clock_timestamp(),updated_at=clock_timestamp() WHERE match_id=$1 AND status='ongoing'`, matchID)
-		if err != nil {
-			return err
-		}
+
 		// Sync maidens before updating career stats
 		_, err = tx.Exec(`
 			WITH MaidenCounts AS (
@@ -794,12 +828,12 @@ func CompleteMatch(c context.Context, matchID string) error {
 		}
 		// feed all matchstats data to careerstats
 		_, err = tx.Exec(`
-			WITH totals AS (
-				SELECT player_id, SUM(runs_scored) AS runs_scored, SUM(balls_played) AS balls_played,
+			WITH `+battingAppearancesSQL+`, totals AS (
+				SELECT player_id, COUNT(DISTINCT team_id) AS sided, (array_agg(team_id))[1] AS side, SUM(runs_scored) AS runs_scored, SUM(balls_played) AS balls_played,
 					SUM(fours) AS fours, SUM(sixes) AS sixes, MAX(runs_scored) AS highest_score,
-					COUNT(*) FILTER (WHERE balls_played > 0 OR runs_scored > 0 OR is_out) AS innings_batted,
-					COUNT(*) FILTER (WHERE NOT is_out AND (balls_played > 0 OR runs_scored > 0)) AS not_outs,
-					COUNT(*) FILTER (WHERE is_out AND runs_scored = 0 AND balls_played > 0) AS ducks,
+					COUNT(*) FILTER (WHERE balls_played > 0 OR runs_scored > 0 OR is_out OR entered) AS innings_batted,
+					COUNT(*) FILTER (WHERE NOT is_out AND (balls_played > 0 OR runs_scored > 0 OR entered)) AS not_outs,
+					COUNT(*) FILTER (WHERE is_out AND runs_scored = 0) AS ducks,
 					COUNT(*) FILTER (WHERE is_out AND runs_scored = 0 AND balls_played = 1) AS golden_ducks,
 					COUNT(*) FILTER (WHERE runs_scored >= 30 AND runs_scored < 50) AS thirties,
 					COUNT(*) FILTER (WHERE runs_scored >= 50 AND runs_scored < 100) AS fifties,
@@ -807,16 +841,21 @@ func CompleteMatch(c context.Context, matchID string) error {
 					SUM(wickets_taken) AS wickets_taken, SUM(runs_conceded) AS runs_conceded,
 					SUM(balls_bowled) AS balls_bowled, SUM(maiden_overs) AS maiden_overs,
 					SUM(wides) AS wides, SUM(no_balls) AS no_balls,
-					COUNT(*) FILTER (WHERE balls_bowled > 0) AS innings_bowled,
+					COUNT(*) FILTER (WHERE balls_bowled > 0 OR wides > 0 OR no_balls > 0) AS innings_bowled,
 					MAX(wickets_taken) FILTER (WHERE balls_bowled > 0 OR wickets_taken > 0 OR runs_conceded > 0) AS best_wickets,
      (array_agg(runs_conceded ORDER BY wickets_taken DESC, runs_conceded ASC)
        FILTER (WHERE balls_bowled > 0 OR wickets_taken > 0 OR runs_conceded > 0))[1] AS best_runs,
 					SUM(catches) AS catches, SUM(runouts) AS runouts, SUM(stumpings) AS stumpings
-				FROM player_match_stats WHERE match_id = $1 GROUP BY player_id
+				FROM (SELECT p.*, (a.player_id IS NOT NULL) AS entered FROM player_match_stats p
+     LEFT JOIN appearances a ON a.player_id=p.player_id AND a.team_id=p.team_id WHERE p.match_id=$1) figures
+   GROUP BY player_id
 			)
 			UPDATE player_stats ps
 			SET 
-				career_matches = ps.career_matches + 1,				
+				career_matches = ps.career_matches + 1,
+ career_matches_won=ps.career_matches_won + CASE WHEN pms.sided=1 AND m.winner_team_id=pms.side THEN 1 ELSE 0 END,
+ career_matches_lost=ps.career_matches_lost + CASE WHEN pms.sided=1 AND m.winner_team_id<>pms.side THEN 1 ELSE 0 END,
+ career_mvps=ps.career_mvps + CASE WHEN m.man_of_match=ps.id THEN 1 ELSE 0 END,
 				-- bat
 				career_innings_batted = ps.career_innings_batted + pms.innings_batted,
 				career_runs = ps.career_runs + pms.runs_scored,
@@ -864,8 +903,8 @@ func CompleteMatch(c context.Context, matchID string) error {
 				    THEN ((ps.career_runs_conceded + pms.runs_conceded)::DECIMAL / ((ps.career_balls_bowled + pms.balls_bowled)::DECIMAL / 6.0))
 				    ELSE 0 
 				END
-			FROM totals pms
-			WHERE ps.id = pms.player_id;
+			FROM totals pms CROSS JOIN matches m
+			WHERE ps.id=pms.player_id AND m.id=$1;
 		`, matchID)
 		return err
 	})
@@ -897,6 +936,7 @@ func UndoLastBall(c context.Context, matchID string) error {
 			Extras           sql.NullInt64  `db:"extras"`
 			IsWicket         sql.NullBool   `db:"is_wicket"`
 			ExtraType        sql.NullString `db:"extra_type"`
+			NoBallExtraType  sql.NullString `db:"no_ball_extra_type"`
 			WicketType       sql.NullString `db:"wicket_type"`
 			OutPlayerID      sql.NullString `db:"out_player_id"`
 			FielderID        sql.NullString `db:"fielder_id"`
@@ -917,7 +957,7 @@ func UndoLastBall(c context.Context, matchID string) error {
 				b.runs_from_bat,
 				b.extras,
 				b.is_wicket,
-				b.extra_type,
+				b.extra_type,b.no_ball_extra_type,
 				b.wicket_type,
 				b.out_player_id,
 				b.fielder_id,
@@ -938,6 +978,15 @@ func UndoLastBall(c context.Context, matchID string) error {
 				return ErrNoBallsToUndo
 			}
 			return err
+		}
+
+		var retirementAfterDelivery bool
+		if err := tx.GetContext(c, &retirementAfterDelivery, `SELECT EXISTS(
+    SELECT 1 FROM scoring_retirement_events e JOIN balls b ON b.id=$1 WHERE e.innings_id=b.innings_id AND e.created_at>b.created_at)`, lastBall.ID); err != nil {
+			return err
+		}
+		if retirementAfterDelivery {
+			return ErrRetirementUndo
 		}
 
 		// fetch last ball for partnershp
@@ -1032,6 +1081,9 @@ func UndoLastBall(c context.Context, matchID string) error {
 			bowlerBalls = 1
 		}
 		bowlerRuns := runsBat + ext
+		if lastBall.NoBallExtraType.Valid {
+			bowlerRuns = 1
+		}
 		if lastBall.ExtraType.Valid && (lastBall.ExtraType.String == "bye" || lastBall.ExtraType.String == "leg_bye") {
 			bowlerRuns = 0
 		}

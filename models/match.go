@@ -15,6 +15,7 @@ type CreateMatch struct {
 // Gin reject malformed setups before any team or player rows are written; the
 // handler used to accept a blank team name or a zero-over match.
 type StartLiveMatchRequest struct {
+	RequestID         string             `json:"request_id" binding:"omitempty,uuid"`
 	TeamAName         string             `json:"team_a_name" binding:"required,max=60"`
 	TeamBName         string             `json:"team_b_name" binding:"required,max=60"`
 	TeamAPlayers      []MatchPlayerInput `json:"team_a_players" binding:"required,min=1,max=20,dive"`
@@ -27,7 +28,14 @@ type StartLiveMatchRequest struct {
 	UmpireID          string             `json:"umpire_id"`
 }
 
+type FinishMatchRequest struct {
+	Abandon         bool    `json:"abandon"`
+	PlayerOfMatchID *string `json:"player_of_match_id" binding:"omitempty,uuid"`
+}
+
 type Match struct {
+	ResultType        *string       `db:"result_type" json:"result_type"`
+	ResultMargin      *int          `db:"result_margin" json:"result_margin"`
 	ID                string        `db:"id" json:"id"`
 	TeamAID           string        `db:"team_a_id" json:"team_a_id"`
 	TeamAName         string        `db:"team_a_name" json:"team_a_name"`

@@ -14,22 +14,24 @@ type StartInningsRequest struct {
 }
 
 type RecordBallRequest struct {
-	RequestID    string  `json:"request_id" binding:"omitempty,uuid"`
-	BoundaryRuns *int    `json:"boundary_runs"`
-	InningsID    string  `json:"innings_id" binding:"required"`
-	OverNumber   int     `json:"over_number"`
-	BallNumber   int     `json:"ball_number"`
-	StrikerID    string  `json:"striker_id" binding:"required"`
-	NonStrikerID *string `json:"non_striker_id"`
-	BowlerID     string  `json:"bowler_id" binding:"required"`
-	IsLegalBall  bool    `json:"is_legal_ball"`
-	RunsFromBat  int     `json:"runs_from_bat"`
-	Extras       int     `json:"extras"`
-	ExtraType    *string `json:"extra_type"`
-	IsWicket     bool    `json:"is_wicket"`
-	WicketType   *string `json:"wicket_type"`
-	OutPlayerID  *string `json:"out_player_id"`
-	FielderID    *string `json:"fielder_id"`
+	RequestID                string  `json:"request_id" binding:"omitempty,uuid"`
+	ExpectedDeliverySequence *int64  `json:"expected_delivery_sequence,omitempty"`
+	BoundaryRuns             *int    `json:"boundary_runs"`
+	InningsID                string  `json:"innings_id" binding:"required"`
+	OverNumber               int     `json:"over_number"`
+	BallNumber               int     `json:"ball_number"`
+	StrikerID                string  `json:"striker_id" binding:"required"`
+	NonStrikerID             *string `json:"non_striker_id"`
+	BowlerID                 string  `json:"bowler_id" binding:"required"`
+	IsLegalBall              bool    `json:"is_legal_ball"`
+	RunsFromBat              int     `json:"runs_from_bat"`
+	Extras                   int     `json:"extras"`
+	NoBallExtraType          *string `json:"no_ball_extra_type,omitempty"`
+	ExtraType                *string `json:"extra_type"`
+	IsWicket                 bool    `json:"is_wicket"`
+	WicketType               *string `json:"wicket_type"`
+	OutPlayerID              *string `json:"out_player_id"`
+	FielderID                *string `json:"fielder_id"`
 }
 
 type DeliveryReceipt struct {

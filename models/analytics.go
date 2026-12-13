@@ -3,6 +3,7 @@ package models
 import "time"
 
 type RecordedDelivery struct {
+	NoBallExtraType *string    `db:"no_ball_extra_type" json:"no_ball_extra_type,omitempty"`
 	ScoreAfter      *int       `json:"score_after" db:"score_after"`
 	WicketsAfter    *int       `json:"wickets_after" db:"wickets_after"`
 	LegalBallsAfter *int       `json:"legal_balls_after" db:"legal_balls_after"`

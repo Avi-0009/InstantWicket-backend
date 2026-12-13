@@ -3,7 +3,6 @@ package dbHelper
 import (
 	"context"
 	"database/sql"
-	"errors"
 	"fmt"
 	"time"
 
@@ -34,32 +33,14 @@ func CreateMatch(tx *sqlx.Tx, input models.CreateMatch, teamAPlayers []models.Ma
 	upsertPlayerToMatch := func(p models.MatchPlayerInput, teamID string) error {
 		playerID := p.ID
 
-		if p.IsCommonPlayer && p.IsCaptain {
-			return errors.New("common player can never be captain")
-		}
-
-		// If it's a new player, create them in the DB dynamically!
-		if playerID == "" {
-			var uID string
-			err := tx.Get(&uID, `INSERT INTO users (name, phone_no, password) VALUES ($1, $2, 'guest_account') ON CONFLICT (phone_no) WHERE archived_at IS NULL DO UPDATE SET updated_at = CURRENT_TIMESTAMP RETURNING id`, p.Name, p.PhoneNo)
-			if err != nil {
-				return err
-			}
-
-			err = tx.Get(&playerID, `INSERT INTO player_stats (user_id, batting_style, bowling_style) VALUES ($1, 'Right Handed', 'Right Arm Fast') ON CONFLICT (user_id) DO UPDATE SET updated_at = CURRENT_TIMESTAMP RETURNING id`, uID)
-			if err != nil {
-				return err
-			}
-		}
-
 		// Insert into match_players with all the roles (Captain and all)
-		_, err := tx.Exec(`INSERT INTO match_players (match_id, team_id, player_id, is_common_player, is_captain, is_wicket_keeper) VALUES ($1, $2, $3, $4, $5, $6) ON CONFLICT (match_id, team_id, player_id) DO NOTHING`, matchID, teamID, playerID, p.IsCommonPlayer, p.IsCaptain, p.IsWicketKeeper)
+		_, err := tx.Exec(`INSERT INTO match_players (match_id, team_id, player_id, is_common_player, is_captain, is_wicket_keeper) VALUES ($1, $2, $3, $4, $5, $6)`, matchID, teamID, playerID, p.IsCommonPlayer, p.IsCaptain, p.IsWicketKeeper)
 
 		if err != nil {
 			return err
 		}
 
-		_, err = tx.Exec(`INSERT INTO player_match_stats (match_id, team_id, player_id) VALUES ($1, $2, $3) ON CONFLICT (match_id, team_id, player_id) DO NOTHING`, matchID, teamID, playerID)
+		_, err = tx.Exec(`INSERT INTO player_match_stats (match_id, team_id, player_id) VALUES ($1, $2, $3)`, matchID, teamID, playerID)
 		return err
 	}
 
@@ -91,11 +72,11 @@ const matchSelectSQL = `
 		m.team_b_id,
 		tB.name AS team_b_name,
 		m.toss_winner_team_id, m.toss_decision, m.allow_common_player, m.allow_solo_batting,
-		m.overs_limit, m.status,
+		m.overs_limit, m.status,m.result_type,m.result_margin,
 		COALESCE(
 			m.winner_team_id,
 			CASE
-				WHEN m.status = 'completed' THEN
+				WHEN m.status = 'completed' AND m.result_type IS NULL THEN
 					CASE
 						WHEN ia.total_runs > ib.total_runs THEN m.team_a_id
 						WHEN ib.total_runs > ia.total_runs THEN m.team_b_id

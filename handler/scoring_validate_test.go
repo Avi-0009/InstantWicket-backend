@@ -66,12 +66,14 @@ func TestValidateBallRejectsBadInput(t *testing.T) {
 // Every wicket type the scoring UI can produce must survive validation.
 func TestValidateBallAcceptsAllUIWicketTypes(t *testing.T) {
 	for _, wicket := range []string{
-		"bowled", "caught", "run_out", "lbw", "stumped", "hit_wicket",
+		"bowled", "caught", "run_out", "lbw", "stumped", "hit_wicket", "caught_and_bowled", "obstructing_the_field",
 	} {
 		t.Run(wicket, func(t *testing.T) {
 			ball := validBall()
 			ball.IsWicket = true
 			ball.WicketType = strptr(wicket)
+			ball.OutPlayerID = &ball.StrikerID
+			ball.RunsFromBat = 0
 			if err := validateBall(ball); err != nil {
 				t.Fatalf("validateBall(%s) = %v, want nil", wicket, err)
 			}

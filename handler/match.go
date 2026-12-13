@@ -3,15 +3,12 @@ package handler
 import (
 	"database/sql"
 	"errors"
-	"log"
-	"net/http"
-	"strconv"
-
-	"github.com/Avi-0009/InstantWicket-backend/database"
 	"github.com/Avi-0009/InstantWicket-backend/database/dbHelper"
 	"github.com/Avi-0009/InstantWicket-backend/models"
 	"github.com/gin-gonic/gin"
-	"github.com/jmoiron/sqlx"
+	"log"
+	"net/http"
+	"strconv"
 )
 
 // maxMatchPageSize bounds the list endpoint so a client cannot ask for the
@@ -39,46 +36,17 @@ func CreateMatch(c *gin.Context) {
 		return
 	}
 
-	var finalMatchID string
-
-	err := database.WithTransaction(c.Request.Context(), func(tx *sqlx.Tx) error {
-		teamAID, err := dbHelper.CreateTeam(tx, input.TeamAName, userID)
-		if err != nil {
-			return err
-		}
-
-		teamBID, err := dbHelper.CreateTeam(tx, input.TeamBName, userID)
-		if err != nil {
-			return err
-		}
-
-		tossWinnerTeamID := teamAID
-		if input.TossWinner == "B" {
-			tossWinnerTeamID = teamBID
-		}
-
-		matchInput := models.CreateMatch{
-			TeamAID:           teamAID,
-			TeamBID:           teamBID,
-			TossWinnerTeamID:  tossWinnerTeamID,
-			TossDecision:      input.TossDecision,
-			AllowCommonPlayer: input.AllowCommonPlayer,
-			AllowSoloBatting:  input.AllowSoloBatting,
-			OversLimit:        input.OversLimit,
-			UmpireID:          input.UmpireID,
-		}
-
-		matchID, err := dbHelper.CreateMatch(tx, matchInput, input.TeamAPlayers, input.TeamBPlayers, userID)
-		if err != nil {
-			return err
-		}
-		finalMatchID = matchID
-		return nil
-	})
-
+	finalMatchID, err := dbHelper.CreateMatchFromSetup(c.Request.Context(), input, userID)
 	if err != nil {
-		log.Printf("CreateMatch failed: %v", err)
-		c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create match"})
+		switch {
+		case errors.Is(err, dbHelper.ErrCreateRequestConflict):
+			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
+		case errors.Is(err, dbHelper.ErrMatchSetup):
+			c.JSON(http.StatusBadRequest, gin.H{"error": err.Error()})
+		default:
+			log.Print("create match transaction failed")
+			c.JSON(http.StatusInternalServerError, gin.H{"error": "failed to create match"})
+		}
 		return
 	}
 
