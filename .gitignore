@@ -1,0 +1,84 @@
+# Binaries
+*.exe
+*.exe~
+*.dll
+*.so
+*.dylib
+
+# Test binary
+*.test
+
+# Output of go coverage tool
+*.out
+
+# Dependency directories
+vendor/
+pgdata
+pgdata*/
+pg_wal/
+PG_VERSION
+*.dump
+*.backup
+*.bak
+*.sql.gz
+*.db
+*.sqlite*
+*.tar
+*.tar.gz
+*.tgz
+*.zip
+*.7z
+
+# Environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+.pgpass
+credentials*.json
+Migrate_using_this_command.txt
+
+# IDE
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+
+# Generated dependencies and build output
+node_modules/
+dist/
+bin/
+coverage/
+coverage.*
+
+# Local database storage, snapshots and backups
+pgdata*/
+postgres-data/
+postgresql-data/
+db-data/
+backups/
+*.dump.*
+*.backup.*
+*.sql.*
+*.db-*
+*.sqlite-*
+*.gz
+*.xz
+*.zst
+*.rar
+
+# Private credentials and tool state
+.envrc
+.env-*
+.pg_service.conf
+*.crt
+*.cer
+*.jks
+secrets/
+credentials/
+*.local.json
+*.log

@@ -1,0 +1,4 @@
+# Normalise line endings so gofmt -l stays meaningful on Windows checkouts.
+* text=auto eol=lf
+*.png binary
+*.jpg binary

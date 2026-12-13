@@ -1,0 +1,25 @@
+services:
+  db:
+    container_name: instantwicket-postgres
+    image: "postgres:18"
+    restart: unless-stopped
+    ports:
+      # Host port is separate from the in-container port so this can coexist
+      # with a natively installed PostgreSQL already holding 5432. Set
+      # DB_HOST_PORT (and matching DB_PORT) in .env to move it, e.g. 5433.
+      # Bound to localhost so the database is not reachable from the LAN.
+      - "127.0.0.1:${DB_HOST_PORT:-5432}:5432"
+    volumes:
+      # postgres:18 keeps its data under /var/lib/postgresql/<major>/docker,
+      # so the parent is the right mount point for this image. Existing local
+      # data lives in ./pgdata/18 - do not change this path without migrating.
+      - ./pgdata:/var/lib/postgresql
+    environment:
+      POSTGRES_USER: ${DB_USER:-postgres}
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?set DB_PASSWORD in .env}
+      POSTGRES_DB: ${DB_NAME:-InstantWicket}
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U ${DB_USER:-postgres} -d ${DB_NAME:-InstantWicket}"]
+      interval: 5s
+      timeout: 5s
+      retries: 10
