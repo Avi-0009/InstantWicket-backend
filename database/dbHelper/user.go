@@ -1,6 +1,9 @@
 package dbHelper
 
 import (
+	"context"
+	"database/sql"
+
 	"github.com/Avi-0009/InstantWicket-backend/database"
 	"github.com/Avi-0009/InstantWicket-backend/models"
 	"github.com/jmoiron/sqlx"
@@ -35,23 +38,30 @@ func GetUserByPhoneNo(phoneNo string) (*models.User, error) {
 	return &user, nil
 }
 
-func UpdateUserProfile(userID string, req models.UpdateProfile) error {
-	userQuery := `UPDATE users SET name = COALESCE(NULLIF($1, ''), name), phone_no = COALESCE(NULLIF($2, ''), phone_no), updated_at = NOW() WHERE id = $3`
-	_, err := database.DB.Exec(userQuery, req.Name, req.PhoneNo, userID)
-	if err != nil {
-		//fmt.Printf("Error updating users table: %v\n", err)
+func UpdateUserProfile(ctx context.Context, userID string, req models.UpdateProfile) error {
+	return database.WithTransaction(ctx, func(tx *sqlx.Tx) error {
+		var id string
+		if err := tx.GetContext(ctx, &id, `UPDATE users SET name=COALESCE(NULLIF($1,''),name),
+    phone_no=COALESCE(NULLIF($2,''),phone_no), updated_at=NOW()
+    WHERE id=$3 AND archived_at IS NULL RETURNING id`, req.Name, req.PhoneNo, userID); err != nil {
+			return err
+		}
+		if req.BattingStyle == nil && req.BowlingStyle == nil {
+			return nil
+		}
+		// Missing fields preserve styles. The editor sends an empty string for "Not set".
+		result, err := tx.ExecContext(ctx, `UPDATE player_stats SET batting_style=COALESCE($1,batting_style),
+     bowling_style=COALESCE($2,bowling_style), updated_at=NOW()
+     WHERE user_id=$3 AND archived_at IS NULL`, req.BattingStyle, req.BowlingStyle, id)
+		if err != nil {
+			return err
+		}
+		n, err := result.RowsAffected()
+		if err == nil && n != 1 {
+			return sql.ErrNoRows
+		}
 		return err
-	}
-
-	playerQuery := `UPDATE player_stats
-					SET batting_style = COALESCE(NULLIF($1, ''), batting_style),
-			bowling_style = COALESCE(NULLIF($2, ''), bowling_style)
-					WHERE user_id = $3`
-	_, err = database.DB.Exec(playerQuery, req.BattingStyle, req.BowlingStyle, userID)
-	if err != nil {
-		return err
-	}
-	return nil
+	})
 }
 
 func UpdatePassword(phone string, password string) (string, error) {

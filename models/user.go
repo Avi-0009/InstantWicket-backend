@@ -21,10 +21,10 @@ type User struct {
 }
 
 type UpdateProfile struct {
-	Name         string `db:"name" json:"name" binding:"omitempty,max=60"`
-	PhoneNo      string `db:"phone_no" json:"phone_no" binding:"omitempty,len=10,numeric"`
-	BattingStyle string `db:"batting_style" json:"batting_style"`
-	BowlingStyle string `db:"bowling_style" json:"bowling_style"`
+	Name         string  `db:"name" json:"name" binding:"omitempty,max=60"`
+	PhoneNo      string  `db:"phone_no" json:"phone_no" binding:"omitempty,len=10,numeric"`
+	BattingStyle *string `db:"batting_style" json:"batting_style"`
+	BowlingStyle *string `db:"bowling_style" json:"bowling_style"`
 }
 
 // ResetPassword backs the currently-unauthenticated reset endpoint. See the

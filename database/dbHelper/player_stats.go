@@ -58,7 +58,7 @@ func GetPlayerStatsByPlayerID(playerID string) (*models.PlayerStats, error) {
 	SELECT 
 		ps.id, ps.user_id,
 		u.name, 
-		ps.batting_style, ps.bowling_style, ps.career_matches, ps.career_matches_won,
+		COALESCE(ps.batting_style,'') AS batting_style, COALESCE(ps.bowling_style,'') AS bowling_style, ps.career_matches, ps.career_matches_won,
 		ps.career_matches_lost, ps.career_runs, ps.career_balls_faced,
 		ps.career_innings_batted, ps.career_not_outs, ps.career_highest_score,
 		ps.career_ducks, ps.career_golden_ducks, ps.career_thirties, ps.career_fifties,
@@ -85,7 +85,7 @@ func GetAllPlayersStats() ([]models.PlayerStats, error) {
 	var playerStats []models.PlayerStats
 	query := `
 		SELECT 
-			ps.id, ps.user_id, ps.batting_style, ps.bowling_style,
+			ps.id, ps.user_id, COALESCE(ps.batting_style,'') AS batting_style, COALESCE(ps.bowling_style,'') AS bowling_style,
 			ps.career_matches, ps.career_matches_won, ps.career_matches_lost,
 			ps.career_runs, ps.career_balls_faced, ps.career_innings_batted,
 			ps.career_not_outs, ps.career_highest_score, ps.career_ducks,

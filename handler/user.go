@@ -150,7 +150,7 @@ func UpdateUserProfile(c *gin.Context) {
 		return
 	}
 
-	err := dbHelper.UpdateUserProfile(uid, input)
+	err := dbHelper.UpdateUserProfile(c.Request.Context(), uid, input)
 	if err != nil {
 		c.JSON(http.StatusInternalServerError, gin.H{
 			"error": "Failed to update profile",

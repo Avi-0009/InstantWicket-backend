@@ -173,6 +173,43 @@ func TestPostgreSQLReleaseContracts(t *testing.T) {
 			t.Fatalf("GET %s: invalid JSON response: %v", path, err)
 		}
 	}
+	t.Run("unrecorded_styles_are_readable", func(t *testing.T) {
+		var detail struct {
+			Stats models.PlayerStats `json:"player_stats"`
+		}
+		get(t, "/v1/player_stats/"+player, &detail)
+		var directory struct {
+			Rows []models.PlayerStats `json:"player_stats"`
+		}
+		get(t, "/v1/player_stats", &directory)
+		if detail.Stats.ID != player || detail.Stats.BattingStyle != "" || len(directory.Rows) != 1 || directory.Rows[0].BowlingStyle != "" {
+			t.Fatal("missing styles must stay unset in profile and directory")
+		}
+	})
+	t.Run("profile_style_clear_and_atomic_failure", func(t *testing.T) {
+		defer exec(t, "UPDATE player_stats SET batting_style=NULL,bowling_style=NULL WHERE id=$1", player)
+		key := token(t, owner, owner)
+		save := func(body string, want int) {
+			t.Helper()
+			if w := do("PUT", "/v1/auth/profile", body, key); w.Code != want {
+				t.Fatalf("save returned %d, want %d", w.Code, want)
+			}
+		}
+		save(`{"batting_style":"Left Handed","bowling_style":"None"}`, 200)
+		save(`{"batting_style":""}`, 200)
+		var ok bool
+		mustGet(t, db, &ok, "SELECT COALESCE(batting_style,'')='' AND bowling_style='None' FROM player_stats WHERE id=$1", player)
+		if !ok {
+			t.Error("explicit clearing and omitted style not distinguished")
+		}
+		exec(t, "ALTER TABLE player_stats ADD CONSTRAINT test_bad_style CHECK (bowling_style <> 'invalid')")
+		defer exec(t, "ALTER TABLE player_stats DROP CONSTRAINT test_bad_style")
+		save(`{"name":"Unexpected","bowling_style":"invalid"}`, 500)
+		mustGet(t, db, &ok, "SELECT name='Synthetic Owner' FROM users WHERE id=$1", owner)
+		if !ok {
+			t.Error("a rejected player write changed account details")
+		}
+	})
 	t.Run("status_and_pagination", func(t *testing.T) {
 		for _, row := range []struct {
 			filter      string

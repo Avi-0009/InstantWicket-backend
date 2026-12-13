@@ -88,4 +88,25 @@ func TestPostgreSQLCricketLifecycle(t *testing.T) {
 			t.Fatal("missing free hit restriction")
 		}
 	})
+	t.Run("stale undo cannot remove another scorer's delivery", func(t *testing.T) {
+		before, err := dbHelper.GetLiveScoreboard(match)
+		if err != nil || before.LatestDeliveryID == nil {
+			t.Fatal("missing first delivery")
+		}
+		post(t, "/v1/scoring/ball", models.RecordBallRequest{
+			InningsID: innings, StrikerID: c, NonStrikerID: &a, BowlerID: b, BallNumber: 1, IsLegalBall: true,
+		}, 200)
+		current, err := dbHelper.GetLiveScoreboard(match)
+		if err != nil || current.LatestDeliveryID == nil {
+			t.Fatal("missing second delivery")
+		}
+		path := "/v1/scoring/undo/" + match + "?expected_delivery_id="
+		post(t, path+*before.LatestDeliveryID, nil, 409)
+		post(t, path+*current.LatestDeliveryID, nil, 200)
+		post(t, path+*current.LatestDeliveryID, nil, 409)
+		after, err := dbHelper.GetLiveScoreboard(match)
+		if err != nil || after.LatestDeliveryID == nil || *after.LatestDeliveryID != *before.LatestDeliveryID {
+			t.Fatal("stale undo changed the ledger")
+		}
+	})
 }

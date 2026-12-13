@@ -183,8 +183,17 @@ func UndoBallHandler(c *gin.Context) {
 		return
 	}
 
-	err := dbHelper.UndoLastBall(c.Request.Context(), matchID)
+	expected, supplied := c.GetQuery("expected_delivery_id")
+	if supplied && expected == "" {
+		c.JSON(http.StatusBadRequest, gin.H{"error": "expected_delivery_id cannot be empty"})
+		return
+	}
+	err := dbHelper.UndoExpectedBall(c.Request.Context(), matchID, expected)
 	if err != nil {
+		if errors.Is(err, dbHelper.ErrStaleDelivery) {
+			c.JSON(http.StatusConflict, gin.H{"error": "The last delivery changed. Check the updated score before undoing."})
+			return
+		}
 		if errors.Is(err, dbHelper.ErrMatchNotOngoing) || errors.Is(err, dbHelper.ErrRetirementUndo) {
 			c.JSON(http.StatusConflict, gin.H{"error": err.Error()})
 			return

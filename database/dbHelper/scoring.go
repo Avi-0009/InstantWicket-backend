@@ -911,6 +911,12 @@ func CompleteMatch(c context.Context, matchID string, input models.FinishMatchRe
 }
 
 func UndoLastBall(c context.Context, matchID string) error {
+	return UndoExpectedBall(c, matchID, "")
+}
+
+// UndoExpectedBall checks the displayed delivery under the match write lock.
+// Older clients do not send an ID and retain the existing last-ball behavior.
+func UndoExpectedBall(c context.Context, matchID, expectedID string) error {
 	return database.WithTransaction(c, func(tx *sqlx.Tx) error {
 		var status string
 		if err := tx.GetContext(c, &status, `SELECT status FROM matches WHERE id = $1 FOR UPDATE`, matchID); err != nil {
@@ -975,9 +981,15 @@ func UndoLastBall(c context.Context, matchID string) error {
 
 		if err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
+				if expectedID != "" {
+					return ErrStaleDelivery
+				}
 				return ErrNoBallsToUndo
 			}
 			return err
+		}
+		if expectedID != "" && lastBall.ID != expectedID {
+			return ErrStaleDelivery
 		}
 
 		var retirementAfterDelivery bool
